@@ -18,11 +18,19 @@ afterEach(() => {
 
 it('uses local sorting and menus on Wayland without querying global coordinates', () => {
   vi.stubEnv('XDG_SESSION_TYPE', 'wayland')
-  const transfer = vi.fn()
-  const drag = new TabDrag(new Map(), transfer)
-  expect(drag.canBegin()).toBe(false)
-  expect(cursor).not.toHaveBeenCalled()
-  expect(transfer).not.toHaveBeenCalled()
+  // canBegin() reads process.platform directly; pin it to linux so this spec
+  // does not depend on the OS running the tests (it failed on Windows).
+  const originalPlatform = process.platform
+  Object.defineProperty(process, 'platform', { value: 'linux' })
+  try {
+    const transfer = vi.fn()
+    const drag = new TabDrag(new Map(), transfer)
+    expect(drag.canBegin()).toBe(false)
+    expect(cursor).not.toHaveBeenCalled()
+    expect(transfer).not.toHaveBeenCalled()
+  } finally {
+    Object.defineProperty(process, 'platform', { value: originalPlatform })
+  }
 })
 
 it.each([
