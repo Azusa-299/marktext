@@ -140,24 +140,7 @@ export class SessionHost {
         return 'saved'
       },
       commit: (snapshots, windowId) => this._owner().closeWindows(snapshots, windowId),
-      destroy: async(id) => {
-        const editor = this._editors.get(id)
-        if (!editor) return
-        if (editor.id !== null) this._accessor.menu.removeWindowMenu(editor.id)
-        editor.destroy()
-        this._editors.delete(id)
-        this._contexts.delete(id)
-        this._readyRenderers.delete(id)
-        this._statuses.delete(id)
-        this._geometryWriters.get(id)?.cancel()
-        this._geometryWriters.delete(id)
-        this._windowOperations.delete(id)
-        this._checkpointQueues.delete(id)
-        this._transferErrors.delete(id)
-        this._previews.delete(id)
-        this._previewRequests.delete(id)
-        this._untitledNumbers.delete(id)
-      }
+      destroy: async(id) => this._destroyEditor(id),
     })
     this._registerIpc()
     app.on('before-quit', (event) => {
@@ -319,8 +302,21 @@ export class SessionHost {
       })
       if (!sourceCommit.ok) throw new Error(sourceCommit.error || 'Source could not retire tab')
       if (this._previews.get(sourceId) === documentId) this._previews.delete(sourceId)
-      if (this._owner().getWindow(sourceId)?.documents.length === 0)
-        await this._registerDocument(sourceId, '', '', true)
+      if (this._owner().getWindow(sourceId)?.documents.length === 0) {
+        // Browser-style teardown: the source gave up its last tab, so close it
+        // instead of parking a blank document in it. The window owns no
+        // documents, so skip the checkpoint round-trip with the renderer (it
+        // would likely fail mid-transfer) and commit the empty window's
+        // removal from durable session state directly.
+        const sessionWindow = this._owner()
+          .getState()
+          .session.windows.find((window) => window.id === sourceId)
+        if (sessionWindow) {
+          const closed = await this._owner().closeWindows([structuredClone(sessionWindow)], sourceId)
+          if (closed) this._destroyEditor(sourceId)
+          else log.warn('Empty source window was not closed after tab transfer', sourceId)
+        }
+      }
       this._editors.get(destination)?.bringToFront()
     } catch (error) {
       log.error('Tab transfer failed', error)
@@ -1094,6 +1090,26 @@ export class SessionHost {
         transactionId
       })
     })
+  }
+
+  /** Tear down a window wrapper and its native BrowserWindow without checkpointing. */
+  private _destroyEditor(id: string): void {
+    const editor = this._editors.get(id)
+    if (!editor) return
+    if (editor.id !== null) this._accessor.menu.removeWindowMenu(editor.id)
+    editor.destroy()
+    this._editors.delete(id)
+    this._contexts.delete(id)
+    this._readyRenderers.delete(id)
+    this._statuses.delete(id)
+    this._geometryWriters.get(id)?.cancel()
+    this._geometryWriters.delete(id)
+    this._windowOperations.delete(id)
+    this._checkpointQueues.delete(id)
+    this._transferErrors.delete(id)
+    this._previews.delete(id)
+    this._previewRequests.delete(id)
+    this._untitledNumbers.delete(id)
   }
 
   async closeWindow(editor: EditorWindow): Promise<void> {
